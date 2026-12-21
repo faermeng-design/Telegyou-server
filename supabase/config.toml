@@ -1,0 +1,4 @@
+project_id = "xoxkwidmrxtyhqnnvzxf"
+
+[functions.test-quest]
+verify_jwt = true
