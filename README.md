@@ -21,3 +21,18 @@ The `profile_badge` action returns at most the equipped badge for one requested 
 ## Manual work
 
 If GitHub integration is not deploying migrations/functions, run each migration in SQL Editor and deploy the function from the Dashboard or Supabase CLI. Anonymous sign-ins must remain enabled for automatic Supabase account creation.
+
+
+## Telegram account pairing and recovery
+
+The client opts in before quests or inventory are enabled. It requests a short-lived code using its Supabase session, then opens the project's own Telegram bot. The bot webhook is authenticated by `TELEGYOU_TELEGRAM_WEBHOOK_SECRET`; the Telegram user ID is taken from Telegram's webhook payload and is never accepted from the app. The function calls `public.complete_telegram_pairing` with the one-time code and verified Telegram ID.
+
+Create the project bot with BotFather, then set these Edge Function secrets in the Supabase dashboard (never in GitHub or the Android client):
+
+- `TELEGYOU_TELEGRAM_BOT_TOKEN`: BotFather token
+- `TELEGYOU_TELEGRAM_BOT_USERNAME`: bot username without `@`
+- `TELEGYOU_TELEGRAM_WEBHOOK_SECRET`: a random 32-character-or-longer secret using letters and digits
+
+The `telegram-pairing` function configures the webhook when a user starts pairing. The SQL pairing RPC is executable only by `service_role`. It copies quest progress, event receipts, earned rewards, notifications, inventory badges, and the active badge to the new Supabase profile, then updates the verified Telegram link. It leaves the source profile and source rows intact. Existing legacy badge awards are copied only after Telegram confirms the same ID.
+
+Without these secrets, pairing returns `telegram_pairing_not_configured`; quests and inventory remain gated. Anonymous Supabase sessions alone do not guarantee recovery after reinstall.
