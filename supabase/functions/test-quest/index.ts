@@ -309,7 +309,7 @@ Deno.serve(async (request) => {
         { source: "badges/mainchannel.svg", path: "badges/mainchannel.svg", type: "image/svg+xml" },
         { source: "badges/developer.png", path: "badges/developer.png", type: "image/png" },
         { source: "badges/telegyou_notify.png", path: "badges/telegyou_notify.png", type: "image/png" },
-        { source: "mod/telegyou-avatar.jpg", path: "badges/avatar_artist.jpg", type: "image/jpeg", branch: "feature/plugins-7391" },
+        { source: "badges/iconartist.png", path: "badges/iconartist.png", type: "image/png" },
       ];
       const uploaded = [];
       for (const asset of assets) {
@@ -330,7 +330,7 @@ Deno.serve(async (request) => {
         { name: "iconartist2", display_name: "Icon Artist 2", icon_emoji: "🎨", path: "badges/iconartist2.png" },
         { name: "official", display_name: "Official Channel", icon_emoji: "📢", path: "badges/mainchannel.png" },
         { name: "developer", display_name: "Разработчик", icon_emoji: "🛠️", path: "badges/developer.png" },
-        { name: "avatar_artist", display_name: "Художник аватара", icon_emoji: "🎨", path: "badges/avatar_artist.jpg" },
+        { name: "avatar_artist", display_name: "Художник аватара", icon_emoji: "🎨", path: "badges/iconartist.png" },
       ];
       for (const badge of catalog) {
         const iconUrl = admin.storage.from("badge-assets").getPublicUrl(badge.path).data.publicUrl;
@@ -405,7 +405,7 @@ Deno.serve(async (request) => {
 
     const { data: badge, error: badgeError } = await admin
       .from("badges")
-      .select("id,name,icon_url")
+      .select("id,name,display_name,icon_emoji,icon_url")
       .eq("id", profile.active_badge_id)
       .maybeSingle();
     if (badgeError) return json({ error: "profile_badge_failed" }, 500);
