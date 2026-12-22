@@ -42,7 +42,7 @@ Deno.serve(async (request) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  let input: { action?: string; telegram_user_id?: number };
+  let input: { action?: string; telegram_user_id?: number; offset?: number; search?: string; user_id?: string; badge_name?: string; };
   try {
     input = await request.json();
   } catch {
@@ -61,70 +61,9 @@ Deno.serve(async (request) => {
     return json({ code, expires_at: expiresAt });
   }
 
-  if (input.action === "status") {
-    const { data: linked, error: linkError } = await admin
-      .from("test_quest_accounts")
-      .select("auth_user_id")
-      .eq("auth_user_id", user.id)
-      .maybeSingle();
-    if (linkError) return json({ error: "status_failed" }, 500);
-    if (!linked) return json({ eligible: false, taps: 0, completed: false });
-
-    const { data: progress, error: progressError } = await admin
-      .from("test_quest_progress")
-      .select("tap_count")
-      .eq("auth_user_id", user.id)
-      .maybeSingle();
-    if (progressError) return json({ error: "status_failed" }, 500);
-    const taps = progress?.tap_count ?? 0;
-    return json({ eligible: true, taps, completed: taps >= 3 });
+  if (input.action === "status" || input.action === "tap") {
+    return json({ error: "test_quest_disabled" }, 410);
   }
-
-  if (input.action === "tap") {
-    const { data: linked, error: linkError } = await admin
-      .from("test_quest_accounts")
-      .select("auth_user_id")
-      .eq("auth_user_id", user.id)
-      .maybeSingle();
-    if (linkError) return json({ error: "quest_check_failed" }, 500);
-    if (!linked) return json({ error: "not_eligible" }, 403);
-
-    const { data: previous, error: previousError } = await admin.from("test_quest_progress")
-      .select("tap_count").eq("auth_user_id", user.id).maybeSingle();
-    if (previousError) return json({ error: "quest_progress_failed" }, 500);
-    const wasCompleted = Number(previous?.tap_count || 0) >= 3;
-    const { data: taps, error: tapError } = await admin
-      .rpc("record_test_build_tap", { p_auth_user_id: user.id });
-    if (tapError) return json({ error: "quest_progress_failed" }, 500);
-
-    let awarded = false;
-    let notification = null;
-    if (Number(taps) >= 3) {
-      const { data: badge, error: badgeError } = await admin
-        .from("badges")
-        .select("id,display_name,icon_emoji,icon_url")
-        .eq("name", "avatar_artist")
-        .single();
-      if (badgeError || !badge) return json({ error: "test_badge_missing" }, 500);
-      const { error: awardError } = await admin.from("user_badges").upsert({
-        user_id: user.id,
-        badge_id: badge.id,
-      }, { onConflict: "user_id,badge_id", ignoreDuplicates: true });
-      if (awardError) return json({ error: "award_failed" }, 500);
-      awarded = true;
-      if (!wasCompleted) {
-        const { data: created, error: notificationError } = await admin.from("quest_notifications").insert({
-          auth_user_id: user.id, quest_id: "test_build_badge", title: "Тестовый квест Telegyou",
-          reward_type: "badge", reward_value: "avatar_artist",
-          reward_label: badge.display_name || "Художник аватара", reward_icon_url: badge.icon_url || null,
-        }).select("id,quest_id,title,reward_type,reward_value,reward_label,reward_icon_url,created_at").single();
-        if (notificationError) return json({ error: "quest_notification_failed" }, 500);
-        notification = { ...created, reward_icon: badge.icon_emoji || "🎨" };
-      }
-    }
-    return json({ eligible: true, taps: Number(taps), completed: Number(taps) >= 3, awarded, notification });
-  }
-
 
   if (input.action === "quest_sync") {
     const [{ data: definitions, error: definitionsError }, { data: progressRows, error: progressError }, { data: notifications, error: notificationsError }] = await Promise.all([
@@ -220,15 +159,48 @@ Deno.serve(async (request) => {
 
     if (input.action === "admin_users") {
       const offset = Math.max(0, Math.min(1000000, Number(input.offset) || 0));
-      const { data: users, error: usersError } = await admin.from("profiles")
-        .select("id,username,created_at,active_badge_id")
-        .order("created_at", { ascending: false }).range(offset, offset + 199);
-      if (usersError) return json({ error: "users_failed" }, 500);
+      const search = String(input.search || "").trim().replace(/^@+/, "").slice(0, 64);
+      let users = [];
+      let nextOffset = null;
+      if (search) {
+        const ids = new Set<string>();
+        if (/^[0-9a-f-]{36}$/i.test(search)) ids.add(search);
+        if (/^\\d{1,19}$/.test(search)) {
+          const telegramId = Number(search);
+          if (Number.isSafeInteger(telegramId) && telegramId > 0) {
+            const { data: links, error: searchLinkError } = await admin.from("profile_links")
+              .select("auth_user_id").eq("telegram_user_id", telegramId).limit(20);
+            if (searchLinkError) return json({ error: "user_search_failed" }, 500);
+            for (const row of links || []) ids.add(row.auth_user_id);
+          }
+        }
+        const clean = search.replace(/[%_,()]/g, "").slice(0, 64);
+        if (clean && !/^\\d+$/.test(clean)) {
+          const { data: matches, error: nameSearchError } = await admin.from("profiles")
+            .select("id").ilike("username", `%${clean}%`).limit(200);
+          if (nameSearchError) return json({ error: "user_search_failed" }, 500);
+          for (const row of matches || []) ids.add(row.id);
+        }
+        if (ids.size) {
+          const { data, error } = await admin.from("profiles")
+            .select("id,username,created_at,active_badge_id").in("id", Array.from(ids))
+            .order("created_at", { ascending: false }).limit(200);
+          if (error) return json({ error: "users_failed" }, 500);
+          users = data || [];
+        }
+      } else {
+        const { data, error } = await admin.from("profiles")
+          .select("id,username,created_at,active_badge_id")
+          .order("created_at", { ascending: false }).range(offset, offset + 199);
+        if (error) return json({ error: "users_failed" }, 500);
+        users = data || [];
+        nextOffset = users.length === 200 ? offset + 200 : null;
+      }
       const { data: links, error: linksError } = await admin.from("profile_links")
         .select("telegram_user_id,auth_user_id");
       if (linksError) return json({ error: "links_failed" }, 500);
       const { data: badges, error: badgesError } = await admin.from("badges")
-        .select("id,name,display_name,icon_emoji,icon_url").order("display_name");
+        .select("id,name,display_name,description,icon_emoji,icon_url").order("display_name");
       if (badgesError) return json({ error: "badges_failed" }, 500);
       const { data: inventory, error: inventoryError } = await admin.from("user_badges").select("user_id");
       if (inventoryError) return json({ error: "inventory_failed" }, 500);
@@ -236,12 +208,12 @@ Deno.serve(async (request) => {
       const inventoryCounts = new Map();
       for (const row of inventory || []) inventoryCounts.set(row.user_id, (inventoryCounts.get(row.user_id) || 0) + 1);
       return json({
-        users: (users || []).map((row) => ({
+        users: users.map((row) => ({
           ...row, telegram_user_id: telegramByAuth.get(row.id) ?? null,
           inventory_count: inventoryCounts.get(row.id) || 0,
         })),
         badges: badges || [],
-        next_offset: (users || []).length === 200 ? offset + 200 : null,
+        next_offset: nextOffset,
       });
     }
 
@@ -259,16 +231,8 @@ Deno.serve(async (request) => {
         telegram_user_id: telegramId, auth_user_id: pending.auth_user_id, linked_at: new Date().toISOString(),
       }, { onConflict: "telegram_user_id" });
       if (saveError) return json({ error: "link_save_failed" }, 500);
-      const { data: testAccount } = await admin.from("test_quest_allowlist")
-        .select("telegram_user_id").eq("telegram_user_id", telegramId).maybeSingle();
-      if (testAccount) {
-        const { error: testError } = await admin.from("test_quest_accounts").upsert({
-          telegram_user_id: telegramId, auth_user_id: pending.auth_user_id,
-        }, { onConflict: "telegram_user_id" });
-        if (testError) return json({ error: "test_link_save_failed" }, 500);
-      }
       await admin.from("profile_link_codes").delete().eq("auth_user_id", pending.auth_user_id);
-      return json({ linked: true, test_account: !!testAccount });
+      return json({ linked: true });
     }
 
 
@@ -323,17 +287,17 @@ Deno.serve(async (request) => {
         uploaded.push(asset.path);
       }
       const catalog = [
-        { name: "owner", display_name: "Owner", icon_emoji: "👑", path: "badges/owner.png" },
-        { name: "tester", display_name: "Tester", icon_emoji: "🖊️", path: "badges/tester.png" },
-        { name: "iconartist", display_name: "Icon Artist", icon_emoji: "🎨", path: "badges/iconartist.png" },
-        { name: "iconartist2", display_name: "Icon Artist 2", icon_emoji: "🎨", path: "badges/iconartist2.png" },
-        { name: "official", display_name: "Official Channel", icon_emoji: "📢", path: "badges/mainchannel.png" },
-        { name: "developer", display_name: "Разработчик", icon_emoji: "🛠️", path: null },
-        { name: "avatar_artist", display_name: "Художник аватара", icon_emoji: "🎨", path: "badges/iconartist.png" },
+        { name: "owner", display_name: "Owner", description: "Владелец Telegyou.", icon_emoji: "👑", path: "badges/owner.png" },
+        { name: "tester", display_name: "Tester", description: "Тестер Telegyou.", icon_emoji: "🧪", path: "badges/tester.png" },
+        { name: "iconartist", display_name: "Icon Artist", description: "Автор значков Telegyou.", icon_emoji: "🎨", path: "badges/iconartist.png" },
+        { name: "iconartist2", display_name: "Icon Artist 2", description: "Автор значков Telegyou.", icon_emoji: "🎨", path: "badges/iconartist2.png" },
+        { name: "official", display_name: "Official Channel", description: "Официальный канал Telegyou.", icon_emoji: "📢", path: "badges/mainchannel.png" },
+        { name: "developer", display_name: "Разработчик", description: "Разработчик Telegyou.", icon_emoji: "🛠️", path: null },
+        { name: "avatar_artist", display_name: "Художник аватара", description: "Автор аватара Telegyou.", icon_emoji: "🎨", path: "badges/iconartist.png" },
       ];
       for (const badge of catalog) {
-        const patch = { display_name: badge.display_name, icon_emoji: badge.icon_emoji };
-        if (badge.path) patch.icon_url = admin.storage.from("badge-assets").getPublicUrl(badge.path).data.publicUrl;
+        const patch = { display_name: badge.display_name, description: badge.description, icon_emoji: badge.icon_emoji };
+        patch.icon_url = badge.path ? admin.storage.from("badge-assets").getPublicUrl(badge.path).data.publicUrl : "";
         const { error } = await admin.from("badges").update(patch).eq("name", badge.name);
         if (error) return json({ error: "badge_catalog_update_failed", badge: badge.name }, 500);
       }
@@ -403,7 +367,7 @@ Deno.serve(async (request) => {
 
     const { data: badge, error: badgeError } = await admin
       .from("badges")
-      .select("id,name,display_name,icon_emoji,icon_url")
+      .select("id,name,display_name,description,icon_emoji,icon_url")
       .eq("id", profile.active_badge_id)
       .maybeSingle();
     if (badgeError) return json({ error: "profile_badge_failed" }, 500);
