@@ -110,7 +110,7 @@ Deno.serve(async (request) => {
     return json({ code, expires_at: expiresAt });
   }
 
-  if (["quest_sync", "quest_event", "quest_ack"].includes(String(input.action || ""))) {
+  if (["quest_sync", "quest_event", "quest_ack", "profile_badge"].includes(String(input.action || ""))) {
     const { data: linked, error: linkError } = await admin.from("profile_links")
       .select("telegram_user_id").eq("auth_user_id", user.id).maybeSingle();
     if (linkError) return json({ error: "telegram_link_check_failed" }, 500);
