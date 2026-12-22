@@ -27,6 +27,14 @@ revoke all on public.profile_links, public.profile_link_codes, public.test_quest
 grant all on public.profile_links, public.profile_link_codes, public.test_quest_allowlist, public.badge_admins
   to service_role;
 
+-- Preserve any test-account links that predate this general profile-link table.
+insert into public.profile_links (telegram_user_id, auth_user_id)
+  select telegram_user_id, auth_user_id from public.test_quest_accounts
+  on conflict do nothing;
+insert into public.test_quest_allowlist (telegram_user_id)
+  select telegram_user_id from public.test_quest_accounts
+  on conflict do nothing;
+
 -- Public badge catalog. Inventory ownership remains private in user_badges.
 insert into public.badges (name, icon_url) values
   ('owner', 'https://raw.githubusercontent.com/faermeng-design/Telegyou/badges/badges/owner.png'),
