@@ -134,9 +134,10 @@ Deno.serve(async (request) => {
     if (!allowed) return json({ error: "admin_required" }, 403);
 
     if (input.action === "admin_users") {
+      const offset = Math.max(0, Math.min(1000000, Number(input.offset) || 0));
       const { data: users, error: usersError } = await admin.from("profiles")
         .select("id,username,created_at,active_badge_id")
-        .order("created_at", { ascending: false }).limit(500);
+        .order("created_at", { ascending: false }).range(offset, offset + 199);
       if (usersError) return json({ error: "users_failed" }, 500);
       const { data: links, error: linksError } = await admin.from("profile_links")
         .select("telegram_user_id,auth_user_id");
@@ -150,6 +151,7 @@ Deno.serve(async (request) => {
           ...row, telegram_user_id: telegramByAuth.get(row.id) ?? null,
         })),
         badges: badges || [],
+        next_offset: (users || []).length === 200 ? offset + 200 : null,
       });
     }
 
