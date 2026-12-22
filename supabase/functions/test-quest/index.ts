@@ -307,7 +307,6 @@ Deno.serve(async (request) => {
         { source: "badges/iconartist_anim.webp", path: "badges/iconartist_anim.webp", type: "image/webp" },
         { source: "badges/mainchannel.png", path: "badges/mainchannel.png", type: "image/png" },
         { source: "badges/mainchannel.svg", path: "badges/mainchannel.svg", type: "image/svg+xml" },
-        { source: "badges/developer.png", path: "badges/developer.png", type: "image/png" },
         { source: "badges/telegyou_notify.png", path: "badges/telegyou_notify.png", type: "image/png" },
         { source: "badges/iconartist.png", path: "badges/iconartist.png", type: "image/png" },
       ];
@@ -329,14 +328,13 @@ Deno.serve(async (request) => {
         { name: "iconartist", display_name: "Icon Artist", icon_emoji: "🎨", path: "badges/iconartist.png" },
         { name: "iconartist2", display_name: "Icon Artist 2", icon_emoji: "🎨", path: "badges/iconartist2.png" },
         { name: "official", display_name: "Official Channel", icon_emoji: "📢", path: "badges/mainchannel.png" },
-        { name: "developer", display_name: "Разработчик", icon_emoji: "🛠️", path: "badges/developer.png" },
+        { name: "developer", display_name: "Разработчик", icon_emoji: "🛠️", path: null },
         { name: "avatar_artist", display_name: "Художник аватара", icon_emoji: "🎨", path: "badges/iconartist.png" },
       ];
       for (const badge of catalog) {
-        const iconUrl = admin.storage.from("badge-assets").getPublicUrl(badge.path).data.publicUrl;
-        const { error } = await admin.from("badges").update({
-          display_name: badge.display_name, icon_emoji: badge.icon_emoji, icon_url: iconUrl,
-        }).eq("name", badge.name);
+        const patch = { display_name: badge.display_name, icon_emoji: badge.icon_emoji };
+        if (badge.path) patch.icon_url = admin.storage.from("badge-assets").getPublicUrl(badge.path).data.publicUrl;
+        const { error } = await admin.from("badges").update(patch).eq("name", badge.name);
         if (error) return json({ error: "badge_catalog_update_failed", badge: badge.name }, 500);
       }
       return json({ uploaded: uploaded.length, catalog: catalog.length });
