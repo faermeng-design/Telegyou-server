@@ -111,6 +111,53 @@ Deno.serve(async (request) => {
     return json({ eligible: true, taps: Number(taps), completed: Number(taps) >= 3, awarded });
   }
 
+
+  if (input.action === "quest_sync") {
+    const [{ data: definitions, error: definitionsError }, { data: progressRows, error: progressError }, { data: notifications, error: notificationsError }] = await Promise.all([
+      admin.from("quest_definitions").select("id,title,description,event_type,target_count,reward_type,reward_value,reward_label,reward_icon_url").eq("enabled", true).order("id"),
+      admin.from("quest_progress").select("quest_id,progress,completed_at").eq("auth_user_id", user.id),
+      admin.from("quest_notifications").select("id,quest_id,title,reward_type,reward_value,reward_label,reward_icon_url,created_at").eq("auth_user_id", user.id).is("read_at", null).order("created_at", { ascending: true }).limit(50),
+    ]);
+    if (definitionsError || progressError || notificationsError) return json({ error: "quest_sync_failed" }, 500);
+    const progressByQuest = new Map((progressRows || []).map((row) => [row.quest_id, row]));
+    const quests = (definitions || []).map((row) => {
+      const progress = progressByQuest.get(row.id);
+      return {
+        id: row.id, title: row.title, desc: row.description, event_type: row.event_type,
+        target: row.target_count, progress: progress?.progress ?? 0,
+        completed: !!progress?.completed_at,
+        reward: row.reward_type ? {
+          type: row.reward_type, value: row.reward_value, label: row.reward_label, icon_url: row.reward_icon_url,
+        } : null,
+      };
+    });
+    return json({ quests, notifications: notifications || [] });
+  }
+
+  if (input.action === "quest_event") {
+    const eventType = String(input.event_type || "");
+    const eventKey = String(input.event_key || crypto.randomUUID());
+    if (!["app_open", "message_sent", "message_received", "message_activity"].includes(eventType)
+        || !/^[A-Za-z0-9:_-]{1,128}$/.test(eventKey)) return json({ error: "invalid_quest_event" }, 400);
+    const { data: result, error } = await admin.rpc("record_quest_event", {
+      p_auth_user_id: user.id, p_event_type: eventType, p_event_key: eventKey,
+    });
+    if (error) return json({ error: "quest_event_failed" }, 500);
+    return json(result || { duplicate: false, completed: [] });
+  }
+
+  if (input.action === "quest_ack") {
+    const ids = Array.isArray(input.notification_ids)
+      ? input.notification_ids.map(Number).filter((id) => Number.isSafeInteger(id) && id > 0).slice(0, 50)
+      : [];
+    if (ids.length) {
+      const { error } = await admin.from("quest_notifications").update({ read_at: new Date().toISOString() })
+        .eq("auth_user_id", user.id).in("id", ids).is("read_at", null);
+      if (error) return json({ error: "quest_ack_failed" }, 500);
+    }
+    return json({ acknowledged: ids.length });
+  }
+
   if (input.action === "admin_status") {
     const { data: linked, error: linkError } = await admin.from("profile_links")
       .select("telegram_user_id").eq("auth_user_id", user.id).maybeSingle();
@@ -123,7 +170,8 @@ Deno.serve(async (request) => {
   }
 
   if (input.action === "admin_users" || input.action === "admin_grant"
-      || input.action === "admin_link_account" || input.action === "legacy_sync") {
+      || input.action === "admin_link_account" || input.action === "legacy_sync"
+      || input.action === "admin_save_quest" || input.action === "admin_sync_badge_assets") {
     const { data: linked, error: linkError } = await admin.from("profile_links")
       .select("telegram_user_id").eq("auth_user_id", user.id).maybeSingle();
     if (linkError) return json({ error: "admin_check_failed" }, 500);
@@ -143,12 +191,17 @@ Deno.serve(async (request) => {
         .select("telegram_user_id,auth_user_id");
       if (linksError) return json({ error: "links_failed" }, 500);
       const { data: badges, error: badgesError } = await admin.from("badges")
-        .select("id,name,icon_url").order("name");
+        .select("id,name,display_name,icon_emoji,icon_url").order("display_name");
       if (badgesError) return json({ error: "badges_failed" }, 500);
+      const { data: inventory, error: inventoryError } = await admin.from("user_badges").select("user_id");
+      if (inventoryError) return json({ error: "inventory_failed" }, 500);
       const telegramByAuth = new Map((links || []).map((row) => [row.auth_user_id, row.telegram_user_id]));
+      const inventoryCounts = new Map();
+      for (const row of inventory || []) inventoryCounts.set(row.user_id, (inventoryCounts.get(row.user_id) || 0) + 1);
       return json({
         users: (users || []).map((row) => ({
           ...row, telegram_user_id: telegramByAuth.get(row.id) ?? null,
+          inventory_count: inventoryCounts.get(row.id) || 0,
         })),
         badges: badges || [],
         next_offset: (users || []).length === 200 ? offset + 200 : null,
@@ -179,6 +232,77 @@ Deno.serve(async (request) => {
       }
       await admin.from("profile_link_codes").delete().eq("auth_user_id", pending.auth_user_id);
       return json({ linked: true, test_account: !!testAccount });
+    }
+
+
+    if (input.action === "admin_save_quest") {
+      const questId = String(input.quest_id || "");
+      const title = String(input.title || "").trim();
+      const eventType = String(input.event_type || "");
+      const targetCount = Number(input.target_count);
+      const rewardType = input.reward_type == null || input.reward_type === "" ? null : String(input.reward_type);
+      const rewardValue = input.reward_value == null || input.reward_value === "" ? null : String(input.reward_value);
+      if (!/^[a-z0-9_-]{1,64}$/.test(questId) || title.length < 1 || title.length > 120
+          || !["app_open", "message_sent", "message_received", "message_activity"].includes(eventType)
+          || !Number.isSafeInteger(targetCount) || targetCount < 1 || targetCount > 1000000
+          || (rewardType != null && !["badge", "color", "bg", "fx"].includes(rewardType))
+          || ((rewardType == null) !== (rewardValue == null))) return json({ error: "invalid_quest" }, 400);
+      const payload = {
+        id: questId, title, description: String(input.description || "").slice(0, 1000),
+        event_type: eventType, target_count: targetCount, reward_type: rewardType, reward_value: rewardValue,
+        reward_label: input.reward_label == null ? null : String(input.reward_label).slice(0, 120),
+        reward_icon_url: input.reward_icon_url == null ? null : String(input.reward_icon_url).slice(0, 1000),
+        enabled: input.enabled !== false, updated_at: new Date().toISOString(),
+      };
+      const { error } = await admin.from("quest_definitions").upsert(payload, { onConflict: "id" });
+      if (error) return json({ error: "quest_save_failed" }, 500);
+      return json({ saved: true, quest_id: questId });
+    }
+
+    if (input.action === "admin_sync_badge_assets") {
+      const assets = [
+        { source: "badges/owner.png", path: "badges/owner.png", type: "image/png" },
+        { source: "badges/owner.svg", path: "badges/owner.svg", type: "image/svg+xml" },
+        { source: "badges/tester.png", path: "badges/tester.png", type: "image/png" },
+        { source: "badges/iconartist.png", path: "badges/iconartist.png", type: "image/png" },
+        { source: "badges/iconartist.svg", path: "badges/iconartist.svg", type: "image/svg+xml" },
+        { source: "badges/iconartist2.png", path: "badges/iconartist2.png", type: "image/png" },
+        { source: "badges/iconartist_anim.webp", path: "badges/iconartist_anim.webp", type: "image/webp" },
+        { source: "badges/mainchannel.png", path: "badges/mainchannel.png", type: "image/png" },
+        { source: "badges/mainchannel.svg", path: "badges/mainchannel.svg", type: "image/svg+xml" },
+        { source: "badges/developer.png", path: "badges/developer.png", type: "image/png" },
+        { source: "badges/telegyou_notify.png", path: "badges/telegyou_notify.png", type: "image/png" },
+        { source: "mod/telegyou-avatar.jpg", path: "badges/avatar_artist.jpg", type: "image/jpeg", branch: "feature/plugins-7391" },
+      ];
+      const uploaded = [];
+      for (const asset of assets) {
+        const branch = asset.branch || "badges";
+        const response = await fetch(`https://raw.githubusercontent.com/faermeng-design/Telegyou/${branch}/${asset.source}`);
+        if (!response.ok) return json({ error: "badge_asset_source_failed", path: asset.source }, 502);
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        const { error } = await admin.storage.from("badge-assets").upload(asset.path, bytes, {
+          contentType: asset.type, upsert: true, cacheControl: "3600",
+        });
+        if (error) return json({ error: "badge_asset_upload_failed", path: asset.path }, 500);
+        uploaded.push(asset.path);
+      }
+      const catalog = [
+        { name: "owner", display_name: "Owner", icon_emoji: "👑", path: "badges/owner.png" },
+        { name: "tester", display_name: "Tester", icon_emoji: "🖊️", path: "badges/tester.png" },
+        { name: "iconartist", display_name: "Icon Artist", icon_emoji: "🎨", path: "badges/iconartist.png" },
+        { name: "iconartist2", display_name: "Icon Artist 2", icon_emoji: "🎨", path: "badges/iconartist2.png" },
+        { name: "official", display_name: "Official Channel", icon_emoji: "📢", path: "badges/mainchannel.png" },
+        { name: "developer", display_name: "Разработчик", icon_emoji: "🛠️", path: "badges/developer.png" },
+        { name: "avatar_artist", display_name: "Художник аватара", icon_emoji: "🎨", path: "badges/avatar_artist.jpg" },
+      ];
+      for (const badge of catalog) {
+        const iconUrl = admin.storage.from("badge-assets").getPublicUrl(badge.path).data.publicUrl;
+        const { error } = await admin.from("badges").update({
+          display_name: badge.display_name, icon_emoji: badge.icon_emoji, icon_url: iconUrl,
+        }).eq("name", badge.name);
+        if (error) return json({ error: "badge_catalog_update_failed", badge: badge.name }, 500);
+      }
+      return json({ uploaded: uploaded.length, catalog: catalog.length });
     }
 
     if (input.action === "admin_grant") {
