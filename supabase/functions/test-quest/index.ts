@@ -119,19 +119,32 @@ Deno.serve(async (request) => {
       admin.from("quest_notifications").select("id,quest_id,title,reward_type,reward_value,reward_label,reward_icon_url,created_at").eq("auth_user_id", user.id).is("read_at", null).order("created_at", { ascending: true }).limit(50),
     ]);
     if (definitionsError || progressError || notificationsError) return json({ error: "quest_sync_failed" }, 500);
+    const badgeNames = [...new Set((definitions || []).filter((row) => row.reward_type === "badge").map((row) => row.reward_value))];
+    const { data: badgeRows } = badgeNames.length
+      ? await admin.from("badges").select("name,display_name,icon_emoji,icon_url").in("name", badgeNames)
+      : { data: [] };
+    const badgesByName = new Map((badgeRows || []).map((row) => [row.name, row]));
     const progressByQuest = new Map((progressRows || []).map((row) => [row.quest_id, row]));
     const quests = (definitions || []).map((row) => {
       const progress = progressByQuest.get(row.id);
+      const badge = row.reward_type === "badge" ? badgesByName.get(row.reward_value) : null;
       return {
         id: row.id, title: row.title, desc: row.description, event_type: row.event_type,
         target: row.target_count, progress: progress?.progress ?? 0,
         completed: !!progress?.completed_at,
         reward: row.reward_type ? {
-          type: row.reward_type, value: row.reward_value, label: row.reward_label, icon_url: row.reward_icon_url,
+          type: row.reward_type, value: row.reward_value,
+          label: row.reward_label || badge?.display_name || row.reward_value,
+          icon: badge?.icon_emoji || "🏅", icon_url: row.reward_icon_url || badge?.icon_url || "",
         } : null,
       };
     });
-    return json({ quests, notifications: notifications || [] });
+    const enrichedNotifications = (notifications || []).map((row) => {
+      const badge = row.reward_type === "badge" ? badgesByName.get(row.reward_value) : null;
+      return { ...row, reward_label: row.reward_label || badge?.display_name || row.reward_value,
+        reward_icon: badge?.icon_emoji || "🏅", reward_icon_url: row.reward_icon_url || badge?.icon_url || "" };
+    });
+    return json({ quests, notifications: enrichedNotifications });
   }
 
   if (input.action === "quest_event") {
@@ -143,6 +156,16 @@ Deno.serve(async (request) => {
       p_auth_user_id: user.id, p_event_type: eventType, p_event_key: eventKey,
     });
     if (error) return json({ error: "quest_event_failed" }, 500);
+    const completed = Array.isArray(result?.completed) ? result.completed : [];
+    for (const item of completed) {
+      if (item.reward_type !== "badge" || !item.reward_value) continue;
+      const { data: badge } = await admin.from("badges").select("display_name,icon_emoji,icon_url").eq("name", item.reward_value).maybeSingle();
+      if (badge) {
+        item.reward_label = item.reward_label || badge.display_name || item.reward_value;
+        item.reward_icon = badge.icon_emoji || "🏅";
+        item.reward_icon_url = item.reward_icon_url || badge.icon_url || "";
+      }
+    }
     return json(result || { duplicate: false, completed: [] });
   }
 
