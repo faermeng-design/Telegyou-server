@@ -89,15 +89,20 @@ Deno.serve(async (request) => {
     if (linkError) return json({ error: "quest_check_failed" }, 500);
     if (!linked) return json({ error: "not_eligible" }, 403);
 
+    const { data: previous, error: previousError } = await admin.from("test_quest_progress")
+      .select("tap_count").eq("auth_user_id", user.id).maybeSingle();
+    if (previousError) return json({ error: "quest_progress_failed" }, 500);
+    const wasCompleted = Number(previous?.tap_count || 0) >= 3;
     const { data: taps, error: tapError } = await admin
       .rpc("record_test_build_tap", { p_auth_user_id: user.id });
     if (tapError) return json({ error: "quest_progress_failed" }, 500);
 
     let awarded = false;
+    let notification = null;
     if (Number(taps) >= 3) {
       const { data: badge, error: badgeError } = await admin
         .from("badges")
-        .select("id")
+        .select("id,display_name,icon_emoji,icon_url")
         .eq("name", "avatar_artist")
         .single();
       if (badgeError || !badge) return json({ error: "test_badge_missing" }, 500);
@@ -107,8 +112,17 @@ Deno.serve(async (request) => {
       }, { onConflict: "user_id,badge_id", ignoreDuplicates: true });
       if (awardError) return json({ error: "award_failed" }, 500);
       awarded = true;
+      if (!wasCompleted) {
+        const { data: created, error: notificationError } = await admin.from("quest_notifications").insert({
+          auth_user_id: user.id, quest_id: "test_build_badge", title: "Тестовый квест Telegyou",
+          reward_type: "badge", reward_value: "avatar_artist",
+          reward_label: badge.display_name || "Художник аватара", reward_icon_url: badge.icon_url || null,
+        }).select("id,quest_id,title,reward_type,reward_value,reward_label,reward_icon_url,created_at").single();
+        if (notificationError) return json({ error: "quest_notification_failed" }, 500);
+        notification = { ...created, reward_icon: badge.icon_emoji || "🎨" };
+      }
     }
-    return json({ eligible: true, taps: Number(taps), completed: Number(taps) >= 3, awarded });
+    return json({ eligible: true, taps: Number(taps), completed: Number(taps) >= 3, awarded, notification });
   }
 
 
