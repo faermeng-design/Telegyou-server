@@ -379,46 +379,47 @@ Deno.serve(async (request) => {
     }
     const assetSync = await syncBadgeAssets(admin);
     if ("error" in assetSync) return json({ error: "badge_asset_sync_failed", details: assetSync }, 500);
-    const { data: legacy, error: legacyError } = await admin
-      .from("legacy_telegram_badges")
-      .select("badge_name")
-      .eq("telegram_user_id", telegramUserId)
-      .maybeSingle();
-    if (legacyError) return json({ error: "profile_badge_failed" }, 500);
-    if (legacy) {
-      const { data: legacyBadge, error: legacyBadgeError } = await admin
-        .from("badges")
-        .select("id,name,display_name,description,icon_emoji,icon_url")
-        .eq("name", legacy.badge_name)
-        .maybeSingle();
-      if (legacyBadgeError) return json({ error: "profile_badge_failed" }, 500);
-      return json({ badge: legacyBadge ?? null, legacy: true });
-    }
 
+    // A linked account's explicitly equipped inventory badge takes priority.
     const { data: linked, error: linkError } = await admin
       .from("profile_links")
       .select("auth_user_id")
       .eq("telegram_user_id", telegramUserId)
       .maybeSingle();
     if (linkError) return json({ error: "profile_badge_failed" }, 500);
-    if (!linked) return json({ badge: null });
+    if (linked) {
+      const { data: profile, error: profileError } = await admin
+        .from("profiles")
+        .select("active_badge_id")
+        .eq("id", linked.auth_user_id)
+        .maybeSingle();
+      if (profileError) return json({ error: "profile_badge_failed" }, 500);
+      if (profile?.active_badge_id) {
+        const { data: badge, error: badgeError } = await admin
+          .from("badges")
+          .select("id,name,display_name,description,icon_emoji,icon_url")
+          .eq("id", profile.active_badge_id)
+          .maybeSingle();
+        if (badgeError) return json({ error: "profile_badge_failed" }, 500);
+        return json({ badge: badge ?? null });
+      }
+    }
 
-    const { data: profile, error: profileError } = await admin
-      .from("profiles")
-      .select("active_badge_id")
-      .eq("id", linked.auth_user_id)
+    // Keep legacy awards visible until the user chooses an active inventory badge.
+    const { data: legacy, error: legacyError } = await admin
+      .from("legacy_telegram_badges")
+      .select("badge_name")
+      .eq("telegram_user_id", telegramUserId)
       .maybeSingle();
-    if (profileError) return json({ error: "profile_badge_failed" }, 500);
-    if (!profile?.active_badge_id) return json({ badge: null });
-
-    const { data: badge, error: badgeError } = await admin
+    if (legacyError) return json({ error: "profile_badge_failed" }, 500);
+    if (!legacy) return json({ badge: null });
+    const { data: legacyBadge, error: legacyBadgeError } = await admin
       .from("badges")
       .select("id,name,display_name,description,icon_emoji,icon_url")
-      .eq("id", profile.active_badge_id)
+      .eq("name", legacy.badge_name)
       .maybeSingle();
-    if (badgeError) return json({ error: "profile_badge_failed" }, 500);
-    return json({ badge: badge ?? null });
+    if (legacyBadgeError) return json({ error: "profile_badge_failed" }, 500);
+    return json({ badge: legacyBadge ?? null, legacy: true });
   }
-
   return json({ error: "unknown_action" }, 400);
 });
