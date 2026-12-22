@@ -272,7 +272,6 @@ Deno.serve(async (request) => {
         { source: "badges/mainchannel.png", path: "badges/mainchannel.png", type: "image/png" },
         { source: "badges/mainchannel.svg", path: "badges/mainchannel.svg", type: "image/svg+xml" },
         { source: "badges/telegyou_notify.png", path: "badges/telegyou_notify.png", type: "image/png" },
-        { source: "badges/iconartist.png", path: "badges/iconartist.png", type: "image/png" },
       ];
       const uploaded = [];
       for (const asset of assets) {
