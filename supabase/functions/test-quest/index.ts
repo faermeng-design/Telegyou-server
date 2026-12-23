@@ -30,7 +30,6 @@ async function syncBadgeAssets(admin: any) {
     { source: "badges/mainchannel.png", path: "badges/mainchannel.png", type: "image/png" },
     { source: "badges/mainchannel.svg", path: "badges/mainchannel.svg", type: "image/svg+xml" },
     { source: "badges/telegyou_notify.png", path: "badges/telegyou_notify.png", type: "image/png" },
-    { source: "badges/developer.png", path: "badges/developer.png", type: "image/png" },
   ];
   const { data: existing, error: listError } = await admin.storage.from("badge-assets").list("badges", { limit: 100 });
   if (listError) return { error: "badge_asset_list_failed" };
@@ -54,13 +53,13 @@ async function syncBadgeAssets(admin: any) {
     { name: "iconartist", display_name: "Icon Artist", description: "Этот человек нарисовал основную иконку приложения", icon_emoji: "🎨", path: "badges/iconartist.png" },
     { name: "iconartist2", display_name: "Icon Artist 2", description: "Этот человек нарисовал иконки приложения Telegyou", icon_emoji: "🎨", path: "badges/iconartist2.png" },
     { name: "official", display_name: "Official Channel", description: "Этот канал является официальным источником Telegyou", icon_emoji: "📢", path: "badges/mainchannel.png" },
-    { name: "developer", display_name: "Разработчик", description: "Этот пользователь разработчик мода", icon_emoji: "🛠️", path: "badges/developer.png" },
+    { name: "developer", display_name: "Разработчик", description: "Этот пользователь разработчик мода", icon_emoji: "🛠️", path: "" },
     { name: "avatar_artist", display_name: "Художник аватара", description: "Автор аватара Telegyou.", icon_emoji: "🎨", path: "badges/iconartist.png" },
   ];
   for (const badge of catalog) {
     const { error } = await admin.from("badges").update({
       display_name: badge.display_name, description: badge.description, icon_emoji: badge.icon_emoji,
-      icon_url: admin.storage.from("badge-assets").getPublicUrl(badge.path).data.publicUrl,
+      icon_url: badge.path ? admin.storage.from("badge-assets").getPublicUrl(badge.path).data.publicUrl : null,
     }).eq("name", badge.name);
     if (error) return { error: "badge_catalog_update_failed", badge: badge.name };
   }
