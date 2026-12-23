@@ -47,6 +47,14 @@ async function syncBadgeAssets(admin: any) {
       uploaded++;
     }
   }
+  if (!present.has("developer.svg")) {
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#6b4e91"/><path d="M79 22a28 28 0 0 0-31 36L22 84a14 14 0 0 0 20 20l26-26a28 28 0 0 0 36-31L87 64 64 41z" fill="#f3d9ff"/><circle cx="35" cy="91" r="5" fill="#6b4e91"/></svg>';
+    const { error } = await admin.storage.from("badge-assets").upload("badges/developer.svg", new TextEncoder().encode(svg), {
+      contentType: "image/svg+xml", upsert: true, cacheControl: "3600",
+    });
+    if (error) return { error: "developer_badge_asset_upload_failed" };
+    uploaded++;
+  }
   const catalog = [
     { name: "owner", display_name: "Owner", description: "Этот пользователь владелец мода", icon_emoji: "👑", path: "badges/owner.png" },
     { name: "tester", display_name: "Tester", description: "Этот человек тестирует мод", icon_emoji: "🧪", path: "badges/tester.png" },
