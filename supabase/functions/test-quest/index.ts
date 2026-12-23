@@ -19,6 +19,7 @@ function randomCode() {
 }
 
 async function syncBadgeAssets(admin: any) {
+  const uploaded = 0;
   const required = [
     "badges/owner.png", "badges/tester.png", "badges/iconartist.png",
     "badges/iconartist2.png", "badges/mainchannel.png", "badges/developer.svg",
