@@ -91,11 +91,30 @@ Deno.serve(async (request) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
 
-  let input: { action?: string; telegram_user_id?: number; offset?: number; search?: string; user_id?: string; badge_name?: string; };
+  let input: { action?: string; telegram_user_id?: number; offset?: number; search?: string; user_id?: string; badge_name?: string; username?: string; };
   try {
     input = await request.json();
   } catch {
     return json({ error: "invalid_json" }, 400);
+  }
+
+  if (input.action === "server_stats") {
+    const [{ count, error: countError }, { data: linked, error: linkError }] = await Promise.all([
+      admin.from("profile_links").select("telegram_user_id", { count: "exact", head: true }),
+      admin.from("profile_links").select("auth_user_id").eq("auth_user_id", user.id).maybeSingle(),
+    ]);
+    if (countError || linkError) return json({ error: "server_stats_failed" }, 500);
+    return json({ connected: !!linked, connected_users: count ?? 0 });
+  }
+
+  if (input.action === "entity_badge") {
+    const username = String(input.username || "").replace(/^@+/, "").toLowerCase();
+    if (!/^[a-z0-9_]{5,32}$/.test(username)) return json({ error: "invalid_username" }, 400);
+    const { data, error } = await admin.from("badge_entities")
+      .select("badges(id,name,display_name,description,icon_emoji,icon_url)")
+      .eq("entity_username", username).maybeSingle();
+    if (error) return json({ error: "entity_badge_failed" }, 500);
+    return json({ badge: data?.badges ?? null });
   }
 
   if (input.action === "link_code") {
@@ -203,7 +222,7 @@ Deno.serve(async (request) => {
 
   if (input.action === "admin_users" || input.action === "admin_grant"
       || input.action === "admin_link_account" || input.action === "legacy_sync"
-      || input.action === "admin_save_quest" || input.action === "admin_sync_badge_assets") {
+      || input.action === "admin_save_quest" || input.action === "admin_sync_badge_assets" || input.action === "admin_entity_grant") {
     const { data: linked, error: linkError } = await admin.from("profile_links")
       .select("telegram_user_id").eq("auth_user_id", user.id).maybeSingle();
     if (linkError) return json({ error: "admin_check_failed" }, 500);
@@ -212,6 +231,27 @@ Deno.serve(async (request) => {
       .select("telegram_user_id").eq("telegram_user_id", linked.telegram_user_id).maybeSingle();
     if (adminError) return json({ error: "admin_check_failed" }, 500);
     if (!allowed) return json({ error: "admin_required" }, 403);
+
+    if (input.action === "admin_entity_grant") {
+      const username = String(input.username || "").replace(/^@+/, "").toLowerCase();
+      const badgeName = String(input.badge_name || "");
+      if (!/^[a-z0-9_]{5,32}$/.test(username)) return json({ error: "invalid_username" }, 400);
+      if (!badgeName) {
+        const { error } = await admin.from("badge_entities").delete().eq("entity_username", username);
+        if (error) return json({ error: "entity_badge_remove_failed" }, 500);
+        return json({ granted: false, entity_username: username });
+      }
+      if (!/^[a-z0-9_]{1,48}$/.test(badgeName)) return json({ error: "invalid_badge" }, 400);
+      const { data: badge, error: badgeError } = await admin.from("badges")
+        .select("id,name").eq("name", badgeName).maybeSingle();
+      if (badgeError) return json({ error: "badge_lookup_failed" }, 500);
+      if (!badge) return json({ error: "unknown_badge" }, 404);
+      const { error } = await admin.from("badge_entities").upsert({
+        entity_username: username, badge_id: badge.id, assigned_at: new Date().toISOString(),
+      }, { onConflict: "entity_username" });
+      if (error) return json({ error: "entity_badge_grant_failed" }, 500);
+      return json({ granted: true, entity_username: username, badge_name: badge.name });
+    }
 
     if (input.action === "admin_users") {
       const offset = Math.max(0, Math.min(1000000, Number(input.offset) || 0));
@@ -421,5 +461,6 @@ Deno.serve(async (request) => {
     if (legacyBadgeError) return json({ error: "profile_badge_failed" }, 500);
     return json({ badge: legacyBadge ?? null, legacy: true });
   }
+
   return json({ error: "unknown_action" }, 400);
 });
