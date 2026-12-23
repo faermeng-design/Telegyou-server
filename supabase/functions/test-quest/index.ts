@@ -19,55 +19,28 @@ function randomCode() {
 }
 
 async function syncBadgeAssets(admin: any) {
-  const assets = [
-    { source: "badges/owner.png", path: "badges/owner.png", type: "image/png" },
-    { source: "badges/owner.svg", path: "badges/owner.svg", type: "image/svg+xml" },
-    { source: "badges/tester.png", path: "badges/tester.png", type: "image/png" },
-    { source: "badges/iconartist.png", path: "badges/iconartist.png", type: "image/png" },
-    { source: "badges/iconartist.svg", path: "badges/iconartist.svg", type: "image/svg+xml" },
-    { source: "badges/iconartist2.png", path: "badges/iconartist2.png", type: "image/png" },
-    { source: "badges/iconartist_anim.webp", path: "badges/iconartist_anim.webp", type: "image/webp" },
-    { source: "badges/mainchannel.png", path: "badges/mainchannel.png", type: "image/png" },
-    { source: "badges/mainchannel.svg", path: "badges/mainchannel.svg", type: "image/svg+xml" },
-    { source: "badges/telegyou_notify.png", path: "badges/telegyou_notify.png", type: "image/png" },
+  const required = [
+    "badges/owner.png", "badges/tester.png", "badges/iconartist.png",
+    "badges/iconartist2.png", "badges/mainchannel.png", "badges/developer.svg",
   ];
-  const { data: existing, error: listError } = await admin.storage.from("badge-assets").list("badges", { limit: 100 });
-  if (listError) return { error: "badge_asset_list_failed" };
+  const { data: existing, error } = await admin.storage.from("badge-assets").list("badges", { limit: 100 });
+  if (error) return { error: "badge_asset_list_failed" };
   const present = new Set((existing || []).map((item: any) => item.name));
-  let uploaded = 0;
-  for (const asset of assets) {
-    if (!present.has(asset.path.slice("badges/".length))) {
-      const response = await fetch(`https://raw.githubusercontent.com/faermeng-design/Telegyou/badges/${asset.source}`);
-      if (!response.ok) return { error: "badge_asset_source_failed", path: asset.source };
-      const bytes = new Uint8Array(await response.arrayBuffer());
-      const { error } = await admin.storage.from("badge-assets").upload(asset.path, bytes, {
-        contentType: asset.type, upsert: true, cacheControl: "3600",
-      });
-      if (error) return { error: "badge_asset_upload_failed", path: asset.path };
-      uploaded++;
-    }
-  }
-  if (!present.has("developer.svg")) {
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#6b4e91"/><path d="M79 22a28 28 0 0 0-31 36L22 84a14 14 0 0 0 20 20l26-26a28 28 0 0 0 36-31L87 64 64 41z" fill="#f3d9ff"/><circle cx="35" cy="91" r="5" fill="#6b4e91"/></svg>';
-    const { error } = await admin.storage.from("badge-assets").upload("badges/developer.svg", new TextEncoder().encode(svg), {
-      contentType: "image/svg+xml", upsert: true, cacheControl: "3600",
-    });
-    if (error) return { error: "developer_badge_asset_upload_failed" };
-    uploaded++;
-  }
+  const missing = required.filter((path) => !present.has(path.slice("badges/".length)));
+  if (missing.length) return { error: "badge_asset_missing", paths: missing };
   const catalog = [
     { name: "owner", display_name: "Owner", description: "Этот пользователь владелец мода", icon_emoji: "👑", path: "badges/owner.png" },
     { name: "tester", display_name: "Tester", description: "Этот человек тестирует мод", icon_emoji: "🧪", path: "badges/tester.png" },
     { name: "iconartist", display_name: "Icon Artist", description: "Этот человек нарисовал основную иконку приложения", icon_emoji: "🎨", path: "badges/iconartist.png" },
     { name: "iconartist2", display_name: "Icon Artist 2", description: "Этот человек нарисовал иконки приложения Telegyou", icon_emoji: "🎨", path: "badges/iconartist2.png" },
     { name: "official", display_name: "Official Channel", description: "Этот канал является официальным источником Telegyou", icon_emoji: "📢", path: "badges/mainchannel.png" },
-    { name: "developer", display_name: "Разработчик", description: "Этот пользователь разработчик мода", icon_emoji: "🛠️", path: "" },
+    { name: "developer", display_name: "Разработчик", description: "Этот пользователь разработчик мода", icon_emoji: "🛠️", path: "badges/developer.svg" },
     { name: "avatar_artist", display_name: "Художник аватара", description: "Автор аватара Telegyou.", icon_emoji: "🎨", path: "badges/iconartist.png" },
   ];
   for (const badge of catalog) {
     const { error } = await admin.from("badges").update({
       display_name: badge.display_name, description: badge.description, icon_emoji: badge.icon_emoji,
-      icon_url: badge.path ? admin.storage.from("badge-assets").getPublicUrl(badge.path).data.publicUrl : null,
+      icon_url: admin.storage.from("badge-assets").getPublicUrl(badge.path).data.publicUrl,
     }).eq("name", badge.name);
     if (error) return { error: "badge_catalog_update_failed", badge: badge.name };
   }
@@ -112,6 +85,15 @@ Deno.serve(async (request) => {
     ]);
     if (countError || linkError) return json({ error: "server_stats_failed" }, 500);
     return json({ connected: !!linked, connected_users: count ?? 0 });
+  }
+
+  // Return only the Telegram ID linked to this authenticated anonymous profile.
+  // The client uses this to safely migrate the legacy shared session to its owning account.
+  if (input.action === "account_identity") {
+    const { data: linked, error } = await admin.from("profile_links")
+      .select("telegram_user_id").eq("auth_user_id", user.id).maybeSingle();
+    if (error) return json({ error: "account_identity_failed" }, 500);
+    return json({ linked: !!linked, telegram_user_id: linked?.telegram_user_id ?? null });
   }
 
   if (input.action === "entity_badge") {
@@ -227,9 +209,9 @@ Deno.serve(async (request) => {
     return json({ is_admin: !!allowed });
   }
 
-  if (input.action === "admin_users" || input.action === "admin_grant"
+  if (input.action === "admin_users" || input.action === "admin_grant" || input.action === "admin_revoke"
       || input.action === "admin_link_account" || input.action === "legacy_sync"
-      || input.action === "admin_save_quest" || input.action === "admin_sync_badge_assets" || input.action === "admin_entity_grant") {
+      || input.action === "admin_save_quest" || input.action === "admin_sync_badge_assets" || input.action === "admin_entity_grant" || input.action === "legacy_sync") {
     const { data: linked, error: linkError } = await admin.from("profile_links")
       .select("telegram_user_id").eq("auth_user_id", user.id).maybeSingle();
     if (linkError) return json({ error: "admin_check_failed" }, 500);
@@ -258,6 +240,31 @@ Deno.serve(async (request) => {
       }, { onConflict: "entity_username" });
       if (error) return json({ error: "entity_badge_grant_failed" }, 500);
       return json({ granted: true, entity_username: username, badge_name: badge.name });
+    }
+
+    if (input.action === "legacy_sync") {
+      const { data: awards, error: awardError } = await admin.from("legacy_telegram_badges")
+        .select("telegram_user_id,badge_name");
+      if (awardError) return json({ error: "legacy_awards_read_failed" }, 500);
+      const { data: links, error: linksError } = await admin.from("profile_links")
+        .select("telegram_user_id,auth_user_id");
+      if (linksError) return json({ error: "legacy_links_failed" }, 500);
+      const authByTelegram = new Map((links || []).map((row: any) => [String(row.telegram_user_id), row.auth_user_id]));
+      let migrated = 0;
+      for (const award of awards || []) {
+        const authUserId = authByTelegram.get(String(award.telegram_user_id));
+        if (!authUserId) continue;
+        const { data: badge, error: badgeError } = await admin.from("badges")
+          .select("id").eq("name", award.badge_name).maybeSingle();
+        if (badgeError) return json({ error: "legacy_badge_lookup_failed" }, 500);
+        if (!badge) continue;
+        const { error } = await admin.from("user_badges").upsert({
+          user_id: authUserId, badge_id: badge.id,
+        }, { onConflict: "user_id,badge_id", ignoreDuplicates: true });
+        if (error) return json({ error: "legacy_award_copy_failed" }, 500);
+        migrated++;
+      }
+      return json({ migrated, source: "legacy_telegram_badges" });
     }
 
     if (input.action === "admin_users") {
@@ -379,6 +386,41 @@ Deno.serve(async (request) => {
       return json(result);
     }
 
+    if (input.action === "admin_revoke") {
+      const targetId = String(input.user_id || "");
+      const badgeName = String(input.badge_name || "");
+      const isTelegramTarget = /^tg:\\d{1,19}$/.test(targetId);
+      if ((!/^[0-9a-f-]{36}$/i.test(targetId) && !isTelegramTarget) || !/^[a-z0-9_]{1,48}$/.test(badgeName))
+        return json({ error: "invalid_revoke" }, 400);
+      const { data: badge, error: badgeError } = await admin.from("badges")
+        .select("id,name").eq("name", badgeName).maybeSingle();
+      if (badgeError) return json({ error: "badge_lookup_failed" }, 500);
+      if (!badge) return json({ error: "unknown_badge" }, 404);
+      let authUserId = targetId;
+      if (isTelegramTarget) {
+        const telegramId = Number(targetId.slice(3));
+        if (!Number.isSafeInteger(telegramId) || telegramId <= 0) return json({ error: "invalid_revoke" }, 400);
+        const { data: linkedTarget, error: linkedError } = await admin.from("profile_links")
+          .select("auth_user_id").eq("telegram_user_id", telegramId).maybeSingle();
+        if (linkedError) return json({ error: "target_lookup_failed" }, 500);
+        authUserId = linkedTarget?.auth_user_id || "";
+        const { error: legacyError } = await admin.from("legacy_telegram_badges")
+          .delete().eq("telegram_user_id", telegramId).eq("badge_name", badge.name);
+        if (legacyError) return json({ error: "legacy_award_remove_failed" }, 500);
+      }
+      let removed = false;
+      if (authUserId) {
+        const { error: removeError } = await admin.from("user_badges")
+          .delete().eq("user_id", authUserId).eq("badge_id", badge.id);
+        if (removeError) return json({ error: "badge_remove_failed" }, 500);
+        const { error: profileError } = await admin.from("profiles")
+          .update({ active_badge_id: null }).eq("id", authUserId).eq("active_badge_id", badge.id);
+        if (profileError) return json({ error: "active_badge_clear_failed" }, 500);
+        removed = true;
+      }
+      return json({ removed, badge_name: badge.name });
+    }
+
     if (input.action === "admin_grant") {
       const targetId = String(input.user_id || "");
       const badgeName = String(input.badge_name || "");
@@ -404,30 +446,6 @@ Deno.serve(async (request) => {
       if (grantError) return json({ error: "grant_failed" }, 500);
       return json({ granted: true });
     }
-
-    const response = await fetch("https://raw.githubusercontent.com/faermeng-design/Telegyou/badges/badges.json");
-    if (!response.ok) return json({ error: "legacy_badges_unavailable" }, 502);
-    const legacy = await response.json();
-    const assignments = legacy?.users || {};
-    const { data: links, error: linksError } = await admin.from("profile_links")
-      .select("telegram_user_id,auth_user_id");
-    if (linksError) return json({ error: "legacy_links_failed" }, 500);
-    const authByTelegram = new Map((links || []).map((row) => [String(row.telegram_user_id), row.auth_user_id]));
-    let migrated = 0;
-    for (const [telegramId, badgeName] of Object.entries(assignments)) {
-      const authUserId = authByTelegram.get(String(telegramId));
-      if (!authUserId) continue;
-      const { data: badge } = await admin.from("badges").select("id")
-        .eq("name", String(badgeName)).maybeSingle();
-      if (!badge) continue;
-      const { error: awardError } = await admin.from("user_badges").upsert({
-        user_id: authUserId, badge_id: badge.id,
-      }, { onConflict: "user_id,badge_id", ignoreDuplicates: true });
-      if (awardError) return json({ error: "legacy_migration_failed" }, 500);
-      migrated++;
-    }
-    return json({ migrated });
-  }
 
   if (input.action === "profile_badge") {
     const telegramUserId = Number(input.telegram_user_id);
@@ -462,21 +480,7 @@ Deno.serve(async (request) => {
       }
     }
 
-    // Keep legacy awards visible until the user chooses an active inventory badge.
-    const { data: legacy, error: legacyError } = await admin
-      .from("legacy_telegram_badges")
-      .select("badge_name")
-      .eq("telegram_user_id", telegramUserId)
-      .maybeSingle();
-    if (legacyError) return json({ error: "profile_badge_failed" }, 500);
-    if (!legacy) return json({ badge: null });
-    const { data: legacyBadge, error: legacyBadgeError } = await admin
-      .from("badges")
-      .select("id,name,display_name,description,icon_emoji,icon_url")
-      .eq("name", legacy.badge_name)
-      .maybeSingle();
-    if (legacyBadgeError) return json({ error: "profile_badge_failed" }, 500);
-    return json({ badge: legacyBadge ?? null, legacy: true });
+    return json({ badge: null });
   }
 
   return json({ error: "unknown_action" }, 400);
