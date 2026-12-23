@@ -447,6 +447,8 @@ Deno.serve(async (request) => {
       return json({ granted: true });
     }
 
+  }
+
   if (input.action === "profile_badge") {
     const telegramUserId = Number(input.telegram_user_id);
     if (!Number.isSafeInteger(telegramUserId) || telegramUserId <= 0) {
