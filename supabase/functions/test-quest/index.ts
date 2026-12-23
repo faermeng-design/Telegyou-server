@@ -262,10 +262,20 @@ Deno.serve(async (request) => {
         if (/^\d{1,19}$/.test(search)) {
           const telegramId = Number(search);
           if (!Number.isSafeInteger(telegramId) || telegramId <= 0) return json({ error: "invalid_telegram_id" }, 400);
-          users = [{
-            id: `tg:${telegramId}`, username: "", telegram_user_id: telegramId,
-            created_at: null, active_badge_id: null, legacy_target: true,
-          }];
+          const { data: linked, error: telegramLinkError } = await admin.from("profile_links")
+            .select("auth_user_id").eq("telegram_user_id", telegramId).maybeSingle();
+          if (telegramLinkError) return json({ error: "telegram_user_lookup_failed" }, 500);
+          if (linked) {
+            const { data: profile, error: profileLookupError } = await admin.from("profiles")
+              .select("id,username,created_at,active_badge_id").eq("id", linked.auth_user_id).maybeSingle();
+            if (profileLookupError) return json({ error: "telegram_profile_lookup_failed" }, 500);
+            users = profile ? [{ ...profile, telegram_user_id: telegramId }] : [];
+          } else {
+            users = [{
+              id: `tg:${telegramId}`, username: "", telegram_user_id: telegramId,
+              created_at: null, active_badge_id: null, legacy_target: true,
+            }];
+          }
         } else {
           const ids = new Set<string>();
           if (/^[0-9a-f-]{36}$/i.test(search)) ids.add(search);
